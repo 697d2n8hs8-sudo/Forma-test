@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Forma squat test</title>
+<style>
+:root{--bg:#0a2540;--ink:#fff;--sky:#8fd3ff;--pink:#ff5c8a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,system-ui,sans-serif;overflow:hidden;height:100dvh}
+#stage{position:fixed;inset:0;background:#000}
+video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.mirror{transform:scaleX(-1)}
+#hud{position:fixed;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top) + 10px) 14px 10px;display:flex;justify-content:space-between;align-items:flex-start;background:linear-gradient(#000a,#0000);pointer-events:none}
+#reps{font-size:64px;font-weight:300;line-height:1}
+#status{font-size:14px;color:var(--sky);text-align:right;max-width:60%}
+#cue{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 70px);text-align:center;font-size:30px;font-weight:600;color:var(--pink);text-shadow:0 2px 8px #000;padding:0 16px}
+#dbg{position:fixed;left:10px;bottom:calc(env(safe-area-inset-bottom) + 130px);font:12px/1.4 ui-monospace,monospace;background:#0008;padding:6px 8px;border-radius:6px;display:none;white-space:pre}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:10px 14px calc(env(safe-area-inset-bottom) + 10px);display:flex;gap:8px;justify-content:center;background:linear-gradient(#0000,#000a)}
+button,select{font:inherit;font-size:16px;min-height:44px;border-radius:10px;border:0;padding:0 14px;background:#ffffff22;color:#fff}
+button.main{background:var(--pink);font-weight:600}
+#setup{position:fixed;inset:0;overflow:auto;background:var(--bg);padding:calc(env(safe-area-inset-top) + 24px) 20px 40px;z-index:5}
+#setup h1{font-size:34px;font-weight:300;line-height:1.05;margin:0 0 6px}
+#setup p{margin:0 0 20px;color:#ffffffcc;max-width:60ch}
+.row{display:grid;grid-template-columns:7.5em 1fr;gap:10px;align-items:center;margin-bottom:12px}
+.row select{width:100%;background:#ffffff1a}
+#setup .main{width:100%;margin-top:14px;min-height:52px;font-size:18px}
+.tip{font-size:14px;color:var(--sky);margin-top:18px}
+#logbox{position:fixed;inset:0;background:var(--bg);z-index:6;display:none;padding:calc(env(safe-area-inset-top) + 16px) 16px 16px;flex-direction:column;gap:10px}
+#logbox textarea{flex:1;width:100%;font:12px/1.4 ui-monospace,monospace;background:#0006;color:#fff;border:0;border-radius:8px;padding:8px}
+#logbox div{display:flex;gap:8px}
+</style>
+</head>
+<body>
+<div id="setup">
+  <h1>Forma squat test</h1>
+  <p>Live squat coaching in your earbuds. Everything runs on this phone; no video is saved or sent anywhere.</p>
+  <div class="row"><label for="lang">Language</label><select id="lang"><option value="en">English</option><option value="ro">Română</option></select></div>
+  <div class="row"><label for="view">Camera sees me</label><select id="view"><option value="side">From the side</option><option value="front">From the front</option></select></div>
+  <div class="row"><label for="cam">Phone camera</label><select id="cam"><option value="user">Front (screen faces me)</option><option value="environment">Back (better quality)</option></select></div>
+  <div class="row"><label for="mode">Coaching</label><select id="mode"><option value="talkative">Talkative</option><option value="strict">Strict (corrections only)</option></select></div>
+  <div class="row"><label for="level">Level</label><select id="level"><option value="standard">Standard (max 3 cues/set)</option><option value="beginner">Beginner (max 1 cue/set)</option></select></div>
+  <button class="main" id="go">Start</button>
+  <p class="tip">Put the phone 2.5–3 m away at hip height, whole body in frame, feet included. Connect your earbuds first. Stand still for 2 seconds until you hear "Ready".</p>
+  <p class="tip" id="loadmsg"></p>
+</div>
+
+<div id="stage"><video id="vid" playsinline muted autoplay></video><canvas id="cv"></canvas></div>
+<div id="hud"><div id="reps">0</div><div id="status">Loading…</div></div>
+<div id="cue"></div>
+<div id="dbg"></div>
+<div id="bar"><button id="bEnd">End set</button><button id="bDbg">Numbers</button><button id="bLog">Log</button></div>
+<div id="logbox"><textarea id="logtxt" readonly></textarea><div><button class="main" id="bCopy">Copy</button><button id="bClose">Close</button></div></div>
+
+<script type="module">
+{
+// ---------- Tunable thresholds (change after testing) ----------
+const T = {
+  DOWN_START: 0.10,   // hip drop (fraction of standing leg length) that starts a rep
+  REP_MIN: 0.25,      // minimum hip drop for a rep to count
+  TOP: 0.06,          // back to top
+  DESC_MIN_S: 0.55,   // descent faster than this = uncontrolled
+  SHALLOW_FRAC: 0.80, // rep depth below 80% of member's own best = shallow
+  LEAN_EXTRA: 12,     // degrees more forward lean than own baseline
+  LEAN_ABS: 62,       // absolute lean limit (degrees from vertical)
+  HIPS_FIRST: 9,      // extra lean added in early drive = hips rose first
+  CAVE_RATIO: 0.78,   // knee width / standing knee width during drive
+  HEEL: 0.05,         // heel rise vs toe, fraction of leg length
+  VIS: 0.6,           // min landmark confidence to check an error
+  LOST_S: 5, SET_SAVE_S: 30, SET_IDLE_S: 10
+};
+
+// ---------- Cues from coaching spec v0.3 (bodyweight: bar cues removed) ----------
+const C = {
+  knee_cave:{p:1,en:["Knees out","Spread the floor","Push the floor apart"],ro:["Genunchii în afară","Deschide genunchii","Genunchii peste vârfuri"],
+    len:"Your knees caved on the way up. Push them out in line with your toes.",lro:"Genunchii au intrat spre interior la urcare. Împinge-i în afară, pe direcția vârfurilor.",
+    cen:"Better, knees stayed out",cro:"Mai bine, genunchii au stat în afară"},
+  hips_first:{p:2,en:["Chest up","Lead with your chest"],ro:["Pieptul sus","Urcă cu pieptul"],
+    len:"Your hips shot up first. Lead with your chest so everything rises together.",lro:"Șoldurile au urcat primele. Urcă cu pieptul, ca să urce totul deodată.",
+    cen:"Nice, hips and chest together",cro:"Bine, șoldurile și pieptul împreună"},
+  heel_lift:{p:2,en:["Whole foot","Heels down","Feel your heels"],ro:["Toată talpa","Călcâiele jos","Apasă în călcâie"],
+    len:"Your heels came up. Keep weight spread over your whole foot.",lro:"Ți s-au ridicat călcâiele. Ține greutatea pe toată talpa.",
+    cen:"Good, heels stayed down",cro:"Bine, călcâiele au rămas jos"},
+  chest_drop:{p:2,en:["Proud chest","Chest tall"],ro:["Pieptul deschis","Pieptul sus"],
+    len:"Your chest dropped. Keep your chest proud.",lro:"Ți-a căzut pieptul. Ține pieptul deschis.",
+    cen:"Better, chest stayed up",cro:"Mai bine, pieptul a rămas sus"},
+  descent:{p:2,en:["Control it down","Slow down","Own the way down"],ro:["Coboară controlat","Mai încet","Controlează coborârea"],
+    len:"You dropped into the bottom. Lower yourself under control, don't fall into it.",lro:"Ai căzut în partea de jos. Coboară controlat, nu te lăsa să cazi.",
+    cen:"Nice control",cro:"Control bun"},
+  shallow:{p:3,en:["Lower","Sit deeper","A bit more"],ro:["Mai jos","Coboară mai mult","Încă puțin"],
+    len:"You're stopping high. Sit down to your usual depth.",lro:"Te oprești prea sus. Coboară până la adâncimea ta obișnuită.",
+    cen:"Good depth",cro:"Adâncime bună"}
+};
+const L = {
+  ready:{en:"Ready. Big breath, brace.",ro:"Gata. Inspiră adânc, strânge abdomenul."},
+  lost:{en:"I can't see you",ro:"Nu te mai văd"},
+  back:{en:"Got you, keep going",ro:"Te văd, continuă"},
+  saved:{en:"Set saved",ro:"Serie salvată"},
+  clean:{en:"Clean set",ro:"Serie curată"},
+  reps:{en:"reps",ro:"repetări"},
+  next:{en:"Next set:",ro:"Seria următoare:"}
+};
+const NUM = {en:["","one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve","thirteen","fourteen","fifteen"],
+  ro:["","unu","doi","trei","patru","cinci","șase","șapte","opt","nouă","zece","unsprezece","doisprezece","treisprezece","paisprezece","cincisprezece"]};
+
+const $ = id => document.getElementById(id);
+const S = {lang:"en",view:"side",cam:"user",mode:"talkative",level:"standard"};
+let landmarker, video=$("vid"), cv=$("cv"), ctx=cv.getContext("2d");
+const log=[]; const t0=performance.now(); const now=()=>(performance.now()-t0)/1000;
+const addLog=(o)=>log.push({t:now().toFixed(2),...o});
+
+// ---------- Speech ----------
+let voice=null;
+function pickVoice(){const vs=speechSynthesis.getVoices();const want=S.lang==="ro"?"ro":"en";
+  voice=vs.find(v=>v.lang.toLowerCase().startsWith(want)&&/enhanced|premium/i.test(v.name))||vs.find(v=>v.lang.toLowerCase().startsWith(want))||null;}
+speechSynthesis.onvoiceschanged=pickVoice;
+function say(text,urgent){
+  if(urgent) speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(text); u.lang=S.lang==="ro"?"ro-RO":"en-US"; if(voice)u.voice=voice; u.rate=1.05;
+  speechSynthesis.speak(u); $("cue").textContent=text; clearTimeout(say.t); say.t=setTimeout(()=>$("cue").textContent="",2500);
+}
+
+// ---------- Geometry ----------
+const P=(lm,i)=>({x:lm[i].x*cv.width,y:lm[i].y*cv.height,v:lm[i].visibility??1});
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const leanDeg=(sh,hp)=>Math.atan2(Math.abs(sh.x-hp.x),Math.max(1,hp.y-sh.y))*180/Math.PI;
+
+function measure(lm){
+  const side = (lm[23].visibility+lm[25].visibility+lm[27].visibility) >= (lm[24].visibility+lm[26].visibility+lm[28].visibility) ? 0 : 1;
+  const sh=P(lm,11+side), hp=P(lm,23+side), kn=P(lm,25+side), an=P(lm,27+side), he=P(lm,29+side), to=P(lm,31+side);
+  const hipY=(P(lm,23).y+P(lm,24).y)/2;
+  const kneeW=dist(P(lm,25),P(lm,26)), ankW=dist(P(lm,27),P(lm,28));
+  return {hipY, leg:dist(hp,kn)+dist(kn,an), lean:leanDeg(sh,hp), kneeW, ankW,
+    heel:(to.y-he.y), // positive when heel higher than toe
+    vLegs:Math.min(lm[23].visibility,lm[24].visibility,lm[25].visibility,lm[26].visibility,lm[27].visibility,lm[28].visibility),
+    vSide:Math.min(sh.v,hp.v,kn.v,an.v), vFoot:Math.min(he.v,to.v)};
+}
+
+// ---------- Rep / set state ----------
+let base=null, stillSince=null, phase="wait", rep=null, set=null, lostSince=null, lostSaid=false, lastMove=now();
+function newSet(){set={reps:0,cues:0,occ:{},lastErr:{},errs:{},depthBest:[],leanBase:[]}; $("reps").textContent="0";}
+function endSet(reason){
+  if(!set||set.reps===0){newSet();return;}
+  const top=Object.entries(set.errs).sort((a,b)=>b[1]-a[1])[0];
+  const n=set.reps+" "+L.reps[S.lang]+". ";
+  let msg=n+(top?L.next[S.lang]+" "+(S.lang==="ro"?C[top[0]].ro[0]:C[top[0]].en[0])+".":L.clean[S.lang]+".");
+  if(reason==="saved") msg=L.saved[S.lang]+". "+msg;
+  addLog({ev:"set_end",reason,reps:set.reps,errors:set.errs}); say(msg,true); newSet(); phase="top";
+}
+
+function cue(err,val){
+  set.errs[err]=(set.errs[err]||0)+1; rep.errs.push(err);
+  addLog({ev:"error",rep:set.reps+1,err,val:+val.toFixed(3)});
+  const max=S.level==="beginner"?1:3;
+  if(rep.cued) return;                        // one correction per rep
+  if(set.cues>=max && C[err].p>1) return;      // P1 safety cues always allowed
+  if(C[err].p===3 && rep.phase==="down") return; // no P3 during descent
+  const k=set.occ[err]=(set.occ[err]||0)+1;
+  const list=S.lang==="ro"?C[err].ro:C[err].en;
+  if(k>=3){rep.longCue=err;}                    // escalate: long cue at top of rep
+  else { say(list[(k-1)%list.length],C[err].p===1); rep.cued=true; set.cues++; addLog({ev:"cue",err,text:list[(k-1)%list.length]}); }
+}
+
+function onFrame(m,t){
+  const legsOK=m.vLegs>=T.VIS;
+  // tracking lost / back
+  if(!legsOK){ if(lostSince===null)lostSince=t;
+    if(set&&set.reps>0&&t-lostSince>T.LOST_S&&!lostSaid){say(L.lost[S.lang]);lostSaid=true;addLog({ev:"lost"});}
+    if(set&&set.reps>0&&t-lostSince>T.SET_SAVE_S){endSet("saved");lostSince=null;lostSaid=false;}
+    return; }
+  if(lostSince!==null){ if(lostSaid){say(L.back[S.lang]);addLog({ev:"back"});} lostSince=null; lostSaid=false; }
+
+  // calibration: stand still ~1.5 s
+  if(phase==="wait"){
+    if(!stillSince||Math.abs(m.hipY-stillSince.y)>0.02*m.leg){stillSince={t,y:m.hipY};return;}
+    if(t-stillSince.t>1.5){base={hipY:m.hipY,leg:m.leg,kneeW:m.kneeW,heel:m.heel,lean:m.lean};phase="top";newSet();say(L.ready[S.lang],true);addLog({ev:"calibrated",base});}
+    return;
+  }
+  const drop=(m.hipY-base.hipY)/base.leg;
+  if(Math.abs(drop)>0.03) lastMove=t;
+
+  if(phase==="top"){
+    if(drop>T.DOWN_START){ phase="down"; rep={tStart:t,maxDrop:drop,tBottom:t,phase:"down",errs:[],cued:false,bottomLean:m.lean,maxHeel:m.heel-base.heel,minCave:9,earlyLeanMax:0}; }
+    else if(set&&set.reps>0&&t-lastMove>T.SET_IDLE_S){ endSet("idle"); }
+    return;
+  }
+  if(phase==="down"){
+    if(drop>=rep.maxDrop){rep.maxDrop=drop;rep.tBottom=t;rep.bottomLean=m.lean;}
+    if(S.view==="side"&&m.vFoot>=T.VIS) rep.maxHeel=Math.max(rep.maxHeel,m.heel-base.heel);
+    if(drop<rep.maxDrop-0.05 && rep.maxDrop>=T.REP_MIN){
+      phase="up"; rep.phase="up";
+      const desc=rep.tBottom-rep.tStart; rep.desc=desc;
+      if(desc<T.DESC_MIN_S) cue("descent",desc);
+      if(S.view==="side"&&m.vFoot>=T.VIS&&rep.maxHeel/base.leg>T.HEEL) cue("heel_lift",rep.maxHeel/base.leg);
+      if(S.view==="side"&&m.vSide>=T.VIS){
+        const lb=set.leanBase.length>=2?Math.max(...set.leanBase):null;
+        if(rep.bottomLean>T.LEAN_ABS||(lb!==null&&rep.bottomLean>lb+T.LEAN_EXTRA)) cue("chest_drop",rep.bottomLean);
+      }
+    } else if(drop<T.TOP){ phase="top"; } // aborted partial
+    return;
+  }
+  if(phase==="up"){
+    const risen=(rep.maxDrop-drop)/rep.maxDrop;
+    if(S.view==="side"&&m.vSide>=T.VIS&&risen<0.5) rep.earlyLeanMax=Math.max(rep.earlyLeanMax,m.lean-rep.bottomLean);
+    if(S.view==="side"&&risen>=0.5&&!rep.hfChecked){rep.hfChecked=true; if(rep.earlyLeanMax>T.HIPS_FIRST) cue("hips_first",rep.earlyLeanMax);}
+    if(S.view==="front"&&legsOK){const r=m.kneeW/base.kneeW; rep.minCave=Math.min(rep.minCave,r); if(r<T.CAVE_RATIO&&!rep.caveSaid){rep.caveSaid=true;cue("knee_cave",r);}}
+    if(drop<T.TOP){ // rep done
+      phase="top"; set.reps++; $("reps").textContent=set.reps;
+      if(set.depthBest.length<2) set.depthBest.push(rep.maxDrop);
+      else if(rep.maxDrop<Math.max(...set.depthBest)*T.SHALLOW_FRAC) cue("shallow",rep.maxDrop);
+      if(set.leanBase.length<2&&S.view==="side") set.leanBase.push(rep.bottomLean);
+      // long cue (escalation) at the top
+      if(rep.longCue){ say(S.lang==="ro"?C[rep.longCue].lro:C[rep.longCue].len,false); set.cues++; addLog({ev:"long_cue",err:rep.longCue}); }
+      // confirmation: an error cued last rep is gone this rep (talkative only)
+      else if(S.mode==="talkative"&&set.lastRepErrs){
+        const fixed=set.lastRepErrs.find(e=>!rep.errs.includes(e));
+        if(fixed&&!rep.cued){ say(S.lang==="ro"?C[fixed].cro:C[fixed].cen); addLog({ev:"confirm",err:fixed}); }
+        else if(!rep.cued) say(NUM[S.lang][set.reps]||String(set.reps));
+      } else if(S.mode==="talkative"&&!rep.cued) say(NUM[S.lang][set.reps]||String(set.reps));
+      addLog({ev:"rep",n:set.reps,depth:+rep.maxDrop.toFixed(3),descent_s:+(rep.desc||0).toFixed(2),lean_bottom:+rep.bottomLean.toFixed(1),errs:rep.errs});
+      set.lastRepErrs=rep.cued?rep.errs.slice():null;
+      lastMove=t;
+    }
+  }
+}
+
+// ---------- Drawing ----------
+const BONES=[[11,12],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[27,29],[29,31],[27,31],[28,30],[30,32],[28,32],[11,13],[13,15],[12,14],[14,16]];
+function draw(lm){
+  ctx.clearRect(0,0,cv.width,cv.height);
+  ctx.lineWidth=Math.max(3,cv.width/200); ctx.strokeStyle="#8fd3ff";
+  for(const [a,b] of BONES){ if((lm[a].visibility??1)<0.4||(lm[b].visibility??1)<0.4)continue;
+    ctx.beginPath();ctx.moveTo(lm[a].x*cv.width,lm[a].y*cv.height);ctx.lineTo(lm[b].x*cv.width,lm[b].y*cv.height);ctx.stroke();}
+  ctx.fillStyle="#ff5c8a";
+  for(const i of [11,12,23,24,25,26,27,28]){ctx.beginPath();ctx.arc(lm[i].x*cv.width,lm[i].y*cv.height,ctx.lineWidth*1.6,0,7);ctx.fill();}
+}
+
+// ---------- Loop ----------
+let lastTs=-1;
+function loop(){
+  if(video.readyState>=2){
+    if(cv.width!==video.videoWidth){cv.width=video.videoWidth;cv.height=video.videoHeight;}
+    const ts=performance.now(); if(ts>lastTs){lastTs=ts;
+      const r=landmarker.detectForVideo(video,ts);
+      if(r.landmarks&&r.landmarks[0]){const lm=r.landmarks[0]; draw(lm); const m=measure(lm); onFrame(m,now());
+        $("status").textContent=phase==="wait"?"Stand still, whole body in frame":(phase==="top"?"Ready":"Rep "+(set.reps+1));
+        if($("dbg").style.display==="block"&&base) $("dbg").textContent=
+          `drop ${((m.hipY-base.hipY)/base.leg).toFixed(2)}\nlean ${m.lean.toFixed(0)}°\nknees ${(m.kneeW/base.kneeW).toFixed(2)}\nheel ${((m.heel-base.heel)/base.leg).toFixed(3)}\nconf ${m.vLegs.toFixed(2)}`;
+      } else { ctx.clearRect(0,0,cv.width,cv.height); onFrame({vLegs:0},now()); $("status").textContent="Can't see you"; }
+    }
+  }
+  requestAnimationFrame(loop);
+}
+
+// ---------- Start ----------
+$("go").onclick=async()=>{
+  for(const k of ["lang","view","cam","mode","level"]) S[k]=$(k).value;
+  pickVoice(); say(S.lang==="ro"?"Pornesc camera":"Starting camera",true); // unlocks iPhone audio
+  $("loadmsg").textContent="Loading the AI model (first time ~10 MB)…";
+  try{
+    const {PoseLandmarker,FilesetResolver}=await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs");
+    const fs=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    const model=new URLSearchParams(location.search).get("model")==="full"?"full":"lite";
+    landmarker=await PoseLandmarker.createFromOptions(fs,{baseOptions:{modelAssetPath:`https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${model}/float16/latest/pose_landmarker_${model}.task`,delegate:"GPU"},runningMode:"VIDEO",numPoses:1});
+    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:S.cam,width:{ideal:1280},height:{ideal:720}},audio:false});
+    video.srcObject=stream; await video.play();
+    if(S.cam==="user"){video.classList.add("mirror");cv.classList.add("mirror");}
+    try{await navigator.wakeLock?.request("screen");}catch(e){}
+    $("setup").style.display="none"; addLog({ev:"start",settings:{...S},model}); loop();
+  }catch(e){ $("loadmsg").textContent="Couldn't start: "+e.message+". Open this page in Safari over https and allow the camera."; }
+};
+$("bEnd").onclick=()=>endSet("button");
+$("bDbg").onclick=()=>{const d=$("dbg");d.style.display=d.style.display==="block"?"none":"block";};
+$("bLog").onclick=()=>{$("logtxt").value=JSON.stringify({thresholds:T,log},null,1);$("logbox").style.display="flex";};
+$("bClose").onclick=()=>$("logbox").style.display="none";
+$("bCopy").onclick=async()=>{try{await navigator.clipboard.writeText($("logtxt").value);$("bCopy").textContent="Copied";}catch(e){$("logtxt").select();}};
+}
+</script>
+</body>
+</html>
