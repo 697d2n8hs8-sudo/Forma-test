@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Forma squat test</title>
+<style>
+:root{--bg:#0a2540;--ink:#fff;--sky:#8fd3ff;--pink:#ff5c8a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,system-ui,sans-serif;overflow:hidden;height:100dvh}
+#stage{position:fixed;inset:0;background:#000}
+video,canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.mirror{transform:scaleX(-1)}
+#hud{position:fixed;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top) + 10px) 14px 10px;display:flex;justify-content:space-between;align-items:flex-start;background:linear-gradient(#000a,#0000);pointer-events:none}
+#reps{font-size:64px;font-weight:300;line-height:1}
+#status{font-size:14px;color:var(--sky);text-align:right;max-width:60%}
+#cue{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom) + 70px);text-align:center;font-size:30px;font-weight:600;color:var(--pink);text-shadow:0 2px 8px #000;padding:0 16px}
+#numbox{position:fixed;left:10px;bottom:calc(env(safe-area-inset-bottom) + 130px);font:12px/1.4 ui-monospace,monospace;background:#0008;padding:6px 8px;border-radius:6px;display:none;white-space:pre}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:10px 14px calc(env(safe-area-inset-bottom) + 10px);display:flex;gap:8px;justify-content:center;background:linear-gradient(#0000,#000a)}
+button,select{font:inherit;font-size:16px;min-height:44px;border-radius:10px;border:0;padding:0 14px;background:#ffffff22;color:#fff}
+button.main{background:var(--pink);font-weight:600}
+#setup{position:fixed;inset:0;overflow:auto;background:var(--bg);padding:calc(env(safe-area-inset-top) + 24px) 20px 40px;z-index:5}
+#setup h1{font-size:34px;font-weight:300;line-height:1.05;margin:0 0 6px}
+#setup p{margin:0 0 20px;color:#ffffffcc;max-width:60ch}
+.row{display:grid;grid-template-columns:7.5em 1fr;gap:10px;align-items:center;margin-bottom:12px}
+.row select{width:100%;background:#ffffff1a}
+#setup .main{width:100%;margin-top:14px;min-height:52px;font-size:18px}
+.tip{font-size:14px;color:var(--sky);margin-top:18px}
+#logbox{position:fixed;inset:0;background:var(--bg);z-index:6;display:none;padding:calc(env(safe-area-inset-top) + 16px) 16px 16px;flex-direction:column;gap:10px}
+#logbox textarea{flex:1;width:100%;font:12px/1.4 ui-monospace,monospace;background:#0006;color:#fff;border:0;border-radius:8px;padding:8px}
+#logbox div{display:flex;gap:8px}
+</style>
+</head>
+<body>
+<div id="setup">
+  <h1>Forma squat test</h1>
+  <p>Live squat coaching in your earbuds. Everything runs on this phone; no video is saved or sent anywhere.</p>
+  <div class="row"><label for="lang">Language</label><select id="lang"><option value="en">English</option><option value="ro">Română</option></select></div>
+  <div class="row"><label for="view">Camera sees me</label><select id="view"><option value="auto">Detect automatically</option><option value="side">From the side</option><option value="front">From the front</option></select></div>
+  <div class="row"><label for="cam">Phone camera</label><select id="cam"><option value="user">Front (screen faces me)</option><option value="environment">Back (better quality)</option></select></div>
+  <div class="row"><label for="mode">Coaching</label><select id="mode"><option value="talkative">Talkative</option><option value="strict">Strict (corrections only)</option></select></div>
+  <div class="row"><label for="level">Level</label><select id="level"><option value="standard">Standard (max 3 cues/set)</option><option value="beginner">Beginner (max 1 cue/set)</option></select></div>
+  <button id="tv" style="width:100%;margin-top:6px">Test voice</button>
+  <button class="main" id="go">Start coaching</button>
+  <button id="rec" style="width:100%;margin-top:10px;min-height:52px">Record test session (~12 min)</button>
+  <p class="tip">Put the phone 2.5–3 m away at hip height, whole body in frame, feet included. Connect your earbuds first. Stand still for 2 seconds until you hear "Ready".</p>
+  <p class="tip" id="loadmsg"></p>
+  <p class="tip" style="opacity:.6">Version 9</p>
+</div>
+
+<div id="stage"><video id="vid" playsinline muted autoplay></video><canvas id="cv"></canvas></div>
+<div id="hud"><div id="reps">0</div><div id="status">Loading…</div></div>
+<div id="cue"></div>
+<div id="numbox"></div>
+<div id="bar"><button class="main" id="bSave" style="display:none">Save recording</button><button id="bEnd">End set</button><button id="bDbg">Numbers</button><button id="bLog">Log</button></div>
+<div id="logbox"><textarea id="logtxt" readonly></textarea><div><button class="main" id="bCopy">Copy</button><button id="bClose">Close</button></div></div>
+
+<script>window.onerror=(m,src,l)=>{const e=document.getElementById("loadmsg");if(e)e.textContent="Error: "+m+" (line "+l+")";};window.onunhandledrejection=ev=>{const e=document.getElementById("loadmsg");if(e)e.textContent="Error: "+(ev.reason&&ev.reason.message||ev.reason);};</script>
+<script type="module">
+{
+// ---------- Tunable thresholds (change after testing) ----------
+const T = {
+  DOWN_START: 0.08,   // hip drop (fraction of standing leg length) that starts a rep
+  REP_MIN: 0.18,      // minimum hip drop for a rep to count
+  TOP: 0.06,          // back to top
+  DESC_MIN_S: 0.55,   // descent faster than this = uncontrolled
+  SHALLOW_FRAC: 0.80, // rep depth below 80% of member's own best = shallow
+  LEAN_EXTRA: 12,     // degrees more forward lean than own baseline
+  LEAN_ABS: 62,       // absolute lean limit (degrees from vertical)
+  HIPS_FIRST: 9,      // extra lean added in early drive = hips rose first
+  CAVE_RATIO: 1.0,   // knee width / standing knee width during drive
+  HEEL: 0.05,         // heel rise vs toe, fraction of leg length (side view)
+  TOES: 0.05,         // ankles rise vs standing = up on toes (any view)
+  HINGE_RATIO: 2.0,   // or: shallow (<0.3) with shoulders dropping >1.4x hips   // shoulders drop this much more than hips = hinge, not squat
+  VIS: 0.6,          // confidence needed to judge an error
+  VIS_TRACK: 0.35,    // confidence needed just to follow the body and count           // min landmark confidence to check an error
+  LOST_S: 5, SET_SAVE_S: 30, SET_IDLE_S: 10
+};
+
+// ---------- Cues from coaching spec v0.3 (bodyweight: bar cues removed) ----------
+const C = {
+  knee_cave:{p:1,en:["Knees out","Spread the floor","Push the floor apart"],ro:["Genunchii în afară","Deschide genunchii","Genunchii peste vârfuri"],
+    len:"Your knees caved on the way up. Push them out in line with your toes.",lro:"Genunchii au intrat spre interior la urcare. Împinge-i în afară, pe direcția vârfurilor.",
+    cen:"Better, knees stayed out",cro:"Mai bine, genunchii au stat în afară"},
+  hips_first:{p:2,en:["Chest up","Lead with your chest"],ro:["Pieptul sus","Urcă cu pieptul"],
+    len:"Your hips shot up first. Lead with your chest so everything rises together.",lro:"Șoldurile au urcat primele. Urcă cu pieptul, ca să urce totul deodată.",
+    cen:"Nice, hips and chest together",cro:"Bine, șoldurile și pieptul împreună"},
+  heel_lift:{p:2,en:["Whole foot","Heels down","Feel your heels"],ro:["Toată talpa","Călcâiele jos","Apasă în călcâie"],
+    len:"Your heels came up. Keep weight spread over your whole foot.",lro:"Ți s-au ridicat călcâiele. Ține greutatea pe toată talpa.",
+    cen:"Good, heels stayed down",cro:"Bine, călcâiele au rămas jos"},
+  chest_drop:{p:2,en:["Proud chest","Chest tall"],ro:["Pieptul deschis","Pieptul sus"],
+    len:"Your chest dropped. Keep your chest proud.",lro:"Ți-a căzut pieptul. Ține pieptul deschis.",
+    cen:"Better, chest stayed up",cro:"Mai bine, pieptul a rămas sus"},
+  descent:{p:2,en:["Control it down","Slow down","Own the way down"],ro:["Coboară controlat","Mai încet","Controlează coborârea"],
+    len:"You dropped into the bottom. Lower yourself under control, don't fall into it.",lro:"Ai căzut în partea de jos. Coboară controlat, nu te lăsa să cazi.",
+    cen:"Nice control",cro:"Control bun"},
+  shallow:{p:3,en:["Lower","Sit deeper","A bit more"],ro:["Mai jos","Coboară mai mult","Încă puțin"],
+    len:"You're stopping high. Sit down to your usual depth.",lro:"Te oprești prea sus. Coboară până la adâncimea ta obișnuită.",
+    cen:"Good depth",cro:"Adâncime bună"}
+};
+const L = {
+  ready:{en:"Ready. Big breath, brace.",ro:"Gata. Inspiră adânc, strânge abdomenul."},
+  lost:{en:"I can't see you",ro:"Nu te mai văd"},
+  back:{en:"Got you, keep going",ro:"Te văd, continuă"},
+  saved:{en:"Set saved",ro:"Serie salvată"},
+  clean:{en:"Clean set",ro:"Serie curată"},
+  feet:{en:"Step back so I can see your feet",ro:"Fă un pas înapoi, să-ți văd picioarele"},
+  hinge:{en:"That's a hinge, not a squat. Not counted.",ro:"Asta nu e genoflexiune. Nu se numără."},
+  reps:{en:"reps",ro:"repetări"},
+  next:{en:"Next set:",ro:"Seria următoare:"}
+};
+const NUM = {en:["","one","two","three","four","five","six","seven","eight","nine","ten","eleven","twelve","thirteen","fourteen","fifteen"],
+  ro:["","unu","doi","trei","patru","cinci","șase","șapte","opt","nouă","zece","unsprezece","doisprezece","treisprezece","paisprezece","cincisprezece"]};
+
+const $ = id => document.getElementById(id);
+const S = {lang:"en",view:"side",cam:"user",mode:"talkative",level:"standard"};
+let landmarker, video=$("vid"), cv=$("cv"), ctx=cv.getContext("2d");
+const log=[]; const t0=performance.now(); const now=()=>(performance.now()-t0)/1000;
+const addLog=(o)=>log.push({t:now().toFixed(2),...o});
+
+// ---------- Speech ----------
+let voice=null;
+function pickVoice(){const vs=speechSynthesis.getVoices();const want=S.lang==="ro"?"ro":"en";
+  voice=vs.find(v=>v.lang.toLowerCase().startsWith(want)&&/enhanced|premium/i.test(v.name))||vs.find(v=>v.lang.toLowerCase().startsWith(want))||null;}
+speechSynthesis.onvoiceschanged=pickVoice;
+function say(text,urgent){
+  if(urgent) speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(text); u.lang=S.lang==="ro"?"ro-RO":"en-US"; if(voice)u.voice=voice; u.rate=1.05;
+  speechSynthesis.speak(u); $("cue").textContent=text; clearTimeout(say.t); say.t=setTimeout(()=>$("cue").textContent="",2500);
+}
+
+// ---------- Geometry ----------
+const P=(lm,i)=>({x:lm[i].x*cv.width,y:lm[i].y*cv.height,v:lm[i].visibility??1});
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const leanDeg=(sh,hp)=>Math.atan2(Math.abs(sh.x-hp.x),Math.max(1,hp.y-sh.y))*180/Math.PI;
+
+function measure(lm){
+  const side = SIDE!==null ? SIDE : ((lm[23].visibility+lm[25].visibility+lm[27].visibility) >= (lm[24].visibility+lm[26].visibility+lm[28].visibility) ? 0 : 1);
+  const sh=P(lm,11+side), hp=P(lm,23+side), kn=P(lm,25+side), an=P(lm,27+side), he=P(lm,29+side), to=P(lm,31+side);
+  const hipY=V==="side"?hp.y:(P(lm,23).y+P(lm,24).y)/2;
+  const kneeW=dist(P(lm,25),P(lm,26)), ankW=dist(P(lm,27),P(lm,28));
+  const shY=(P(lm,11).y+P(lm,12).y)/2, shW=dist(P(lm,11),P(lm,12)), torso=Math.abs(hipY-shY);
+  const ankAvg=(P(lm,27).y+P(lm,28).y)/2, ankNear=an.y;
+  return {side, hpY:hp.y, hipY, shY, shW, torso, ankAvg, ankNear, leg:dist(hp,kn)+dist(kn,an), lean:leanDeg(sh,hp), kneeW, ankW,
+    heel:(to.y-he.y), // positive when heel higher than toe
+    vLegs:Math.min(lm[23].visibility,lm[24].visibility,lm[25].visibility,lm[26].visibility,lm[27].visibility,lm[28].visibility),
+    vSide:Math.min(sh.v,hp.v,kn.v,an.v), vNear:Math.min(hp.v,kn.v,an.v), vFoot:Math.min(he.v,to.v)};
+}
+
+// ---------- Rep / set state ----------
+let V=null, SIDE=null, topMin=null, topSh=0, topStill=null, waitSince=null, feetSaid=false, seen=false, base=null, stillSince=null, phase="wait", rep=null, set=null, lostSince=null, lostSaid=false, lastMove=now();
+function newSet(){set={reps:0,cues:0,occ:{},lastErr:{},errs:{},depthBest:[],leanBase:[]}; $("reps").textContent="0";}
+function endSet(reason){
+  if(!set||set.reps===0){newSet();return;}
+  const top=Object.entries(set.errs).sort((a,b)=>b[1]-a[1])[0];
+  const n=set.reps+" "+L.reps[S.lang]+". ";
+  let msg=n+(top?L.next[S.lang]+" "+(S.lang==="ro"?C[top[0]].ro[0]:C[top[0]].en[0])+".":L.clean[S.lang]+".");
+  if(reason==="saved") msg=L.saved[S.lang]+". "+msg;
+  addLog({ev:"set_end",reason,reps:set.reps,errors:set.errs}); say(msg,true); newSet(); phase="wait"; stillSince=null; base=null; waitSince=null; feetSaid=false; if(S.view==="auto") V=null; SIDE=null;
+}
+
+function cue(err,val){
+  set.errs[err]=(set.errs[err]||0)+1; rep.errs.push(err);
+  addLog({ev:"error",rep:set.reps+1,err,val:+val.toFixed(3)});
+  const max=S.level==="beginner"?1:3;
+  if(rep.cued) return;                        // one correction per rep
+  if(set.cues>=max && C[err].p>1) return;      // P1 safety cues always allowed
+  if(C[err].p===3 && rep.phase==="down") return; // no P3 during descent
+  const k=set.occ[err]=(set.occ[err]||0)+1;
+  const list=S.lang==="ro"?C[err].ro:C[err].en;
+  if(k>=3){rep.longCue=err;}                    // escalate: long cue at top of rep
+  else { say(list[(k-1)%list.length],C[err].p===1); rep.cued=true; set.cues++; addLog({ev:"cue",err,text:list[(k-1)%list.length]}); }
+}
+
+const ankOf=m=>V==="front"?m.ankAvg:m.ankNear;
+function track(m){ if(m.vLegs>=T.VIS||(V==="side"&&m.vNear>=T.VIS)) rep.maxToes=Math.max(rep.maxToes,(base.ankY-ankOf(m))/base.leg); rep.maxShDrop=Math.max(rep.maxShDrop,(m.shY-base.shY)/base.leg-rep.s0); }
+function onFrame(m,t){
+  const vis=(V||S.view)==="front"?m.vLegs:m.vNear;
+  const legsOK=vis>=T.VIS; const trackOK=phase==="wait"?legsOK:vis>=T.VIS_TRACK; seen=trackOK;
+  // tracking lost / back
+  if(phase==="wait"){ if(waitSince===null) waitSince=t; if(!legsOK&&!feetSaid&&t-waitSince>8){ feetSaid=true; say(L.feet[S.lang]); addLog({ev:"cant_see_feet"}); } }
+  if(!trackOK){ if(lostSince===null)lostSince=t;
+    if(set&&set.reps>0&&t-lostSince>T.LOST_S&&!lostSaid){say(L.lost[S.lang]);lostSaid=true;addLog({ev:"lost"});}
+    if(set&&set.reps>0&&t-lostSince>T.SET_SAVE_S){endSet("saved");lostSince=null;lostSaid=false;}
+    return; }
+  if(lostSince!==null){ if(lostSaid){say(L.back[S.lang]);addLog({ev:"back"});} lostSince=null; lostSaid=false; }
+
+  // calibration: stand still ~1.5 s
+  if(phase==="wait"){
+    if(!stillSince||Math.abs(m.hipY-stillSince.y)>0.035*m.leg){stillSince={t,y:m.hipY};return;}
+    if(t-stillSince.t>1.5){const ratio=m.shW/Math.max(1,m.torso), kr=m.kneeW/Math.max(1,m.leg); V=S.view==="auto"?(kr<0.22?"side":"front"):S.view; SIDE=V==="side"?m.side:null; if(V==="side") m.hipY=m.hpY; 
+      base={hipY:m.hipY,shY:m.shY,ankY:ankOf(m),leg:m.leg,kneeW:m.kneeW,heel:m.heel,lean:m.lean,view:V,shoulder_ratio:+ratio.toFixed(2),knee_ratio:+kr.toFixed(2)};phase="top";newSet();waitSince=null;feetSaid=false;say(L.ready[S.lang],false);addLog({ev:"calibrated",base});}
+    return;
+  }
+  const dropA=(m.hipY-base.hipY)/base.leg, shA=(m.shY-base.shY)/base.leg; let drop=dropA;
+
+  if(phase==="top"){
+    if(topMin===null){topMin=drop;topSh=shA;} if(drop<topMin){topMin=drop;topSh=shA;}
+    if(!topStill||Math.abs(drop-topStill.d)>0.02){ topStill={t,d:drop}; lastMove=t; }
+    else if(t-topStill.t>1&&!topStill.z){ base.hipY=m.hipY; base.shY=m.shY; topMin=0; topSh=0; topStill={t:topStill.t,d:0,z:true}; } // standing still: re-zero (handles drift)
+    if(drop-topMin>T.DOWN_START){ const d0=topMin, s0=topSh; topMin=null; topStill=null; phase="down"; rep={d0,s0,tStart:t,maxDrop:drop-d0,tBottom:t,phase:"down",errs:[],cued:false,bottomLean:m.lean,maxHeel:m.heel-base.heel,minCave:9,earlyLeanMax:0,maxToes:-9,maxShDrop:0}; }
+    else if(set&&set.reps>0&&t-lastMove>T.SET_IDLE_S){ endSet("idle"); }
+    return;
+  }
+  if(phase==="down"){
+    drop=dropA-rep.d0;
+    if(drop>=rep.maxDrop){rep.maxDrop=drop;rep.tBottom=t;rep.bottomLean=m.lean;}
+    track(m);
+    if(V==="side"&&m.vFoot>=T.VIS) rep.maxHeel=Math.max(rep.maxHeel,m.heel-base.heel);
+    if(drop<rep.maxDrop-0.05 && rep.maxDrop>=T.REP_MIN){
+      phase="up"; rep.phase="up";
+      if(rep.maxShDrop<0.5*rep.maxDrop){ rep.reject=true; return; } // hips moved but shoulders didn't: walking / stepping, not a squat
+      const shr=rep.maxShDrop/rep.maxDrop;
+      if(shr>T.HINGE_RATIO||(rep.maxDrop<0.3&&shr>1.4)){ rep.hinge=true; say(L.hinge[S.lang],false); return; }
+      const desc=rep.tBottom-rep.tStart; rep.desc=desc;
+      if(desc<T.DESC_MIN_S) cue("descent",desc);
+      if(rep.maxToes>T.TOES){rep.heelSaid=true;cue("heel_lift",rep.maxToes);}
+      else if(V==="side"&&m.vFoot>=T.VIS&&rep.maxHeel/base.leg>T.HEEL){rep.heelSaid=true;cue("heel_lift",rep.maxHeel/base.leg);}
+      if(V==="side"&&m.vSide>=T.VIS){
+        const lb=set.leanBase.length>=2?Math.max(...set.leanBase):null;
+        if(rep.bottomLean>T.LEAN_ABS||(lb!==null&&rep.bottomLean>lb+T.LEAN_EXTRA)) cue("chest_drop",rep.bottomLean);
+      }
+    } else if(rep.maxDrop<T.REP_MIN&&drop<Math.max(T.TOP,rep.maxDrop*0.5)){ phase="top"; const shr=rep.maxShDrop/Math.max(.01,rep.maxDrop); if(rep.maxDrop>0.1&&shr>1.4){ say(L.hinge[S.lang],false); addLog({ev:"hinge_not_counted",depth:+rep.maxDrop.toFixed(3),sh_hip:+shr.toFixed(2)}); lastMove=t; return; } addLog({ev:"partial_not_counted",depth:+rep.maxDrop.toFixed(3),sh_hip:+(rep.maxShDrop/Math.max(.01,rep.maxDrop)).toFixed(2),toes_max:rep.maxToes>-9?+rep.maxToes.toFixed(3):null}); }
+    return;
+  }
+  if(phase==="up"){
+    drop=dropA-rep.d0;
+    const risen=(rep.maxDrop-drop)/rep.maxDrop;
+    track(m);
+    const back=drop<Math.max(T.TOP,rep.maxDrop*0.25);
+    if(rep.reject){ if(back){ phase="top"; addLog({ev:"movement_ignored",depth:+rep.maxDrop.toFixed(3),sh_hip:+(rep.maxShDrop/rep.maxDrop).toFixed(2)}); lastMove=t; } return; }
+    if(rep.hinge){ if(back){ phase="top"; addLog({ev:"hinge_not_counted",depth:+rep.maxDrop.toFixed(3),sh_hip:+(rep.maxShDrop/rep.maxDrop).toFixed(2)}); $("cue").textContent="Hinge: not counted"; setTimeout(()=>$("cue").textContent="",2500); lastMove=t; } return; }
+    if(!rep.heelSaid&&rep.maxToes>T.TOES){rep.heelSaid=true;cue("heel_lift",rep.maxToes);}
+    if(V==="side"&&m.vSide>=T.VIS&&risen<0.5) rep.earlyLeanMax=Math.max(rep.earlyLeanMax,m.lean-rep.bottomLean);
+    if(V==="side"&&risen>=0.5&&!rep.hfChecked){rep.hfChecked=true; if(rep.earlyLeanMax>T.HIPS_FIRST) cue("hips_first",rep.earlyLeanMax);}
+    if(V==="front"&&legsOK){const r=m.kneeW/base.kneeW; rep.minCave=Math.min(rep.minCave,r); if(r<T.CAVE_RATIO&&!rep.caveSaid){rep.caveSaid=true;cue("knee_cave",r);}}
+    if(back){ // rep done (back to ~top)
+      phase="top"; set.reps++; $("reps").textContent=set.reps;
+      if(set.depthBest.length<2) set.depthBest.push(rep.maxDrop);
+      else if(rep.maxDrop<Math.max(...set.depthBest)*T.SHALLOW_FRAC) cue("shallow",rep.maxDrop);
+      if(set.leanBase.length<2&&V==="side") set.leanBase.push(rep.bottomLean);
+      // long cue (escalation) at the top
+      if(rep.longCue){ say(S.lang==="ro"?C[rep.longCue].lro:C[rep.longCue].len,false); set.cues++; addLog({ev:"long_cue",err:rep.longCue}); }
+      // confirmation: an error cued last rep is gone this rep (talkative only)
+      else if(S.mode==="talkative"&&set.lastRepErrs){
+        const fixed=set.lastRepErrs.find(e=>!rep.errs.includes(e));
+        if(fixed&&!rep.cued){ say(S.lang==="ro"?C[fixed].cro:C[fixed].cen); addLog({ev:"confirm",err:fixed}); }
+        else if(!rep.cued) say(NUM[S.lang][set.reps]||String(set.reps));
+      } else if(S.mode==="talkative"&&!rep.cued) say(NUM[S.lang][set.reps]||String(set.reps));
+      addLog({ev:"rep",n:set.reps,depth:+rep.maxDrop.toFixed(3),descent_s:+(rep.desc||0).toFixed(2),lean_bottom:+rep.bottomLean.toFixed(1),knees_min:rep.minCave<9?+rep.minCave.toFixed(2):null,toes_max:rep.maxToes>-9?+rep.maxToes.toFixed(3):null,sh_hip:+(rep.maxShDrop/rep.maxDrop).toFixed(2),errs:rep.errs});
+      set.lastRepErrs=rep.cued?rep.errs.slice():null;
+      lastMove=t;
+    }
+  }
+}
+
+// ---------- Drawing ----------
+const BONES=[[11,12],[11,23],[12,24],[23,24],[23,25],[25,27],[24,26],[26,28],[27,29],[29,31],[27,31],[28,30],[30,32],[28,32],[11,13],[13,15],[12,14],[14,16]];
+function draw(lm){
+  ctx.clearRect(0,0,cv.width,cv.height);
+  ctx.lineWidth=Math.max(3,cv.width/200); ctx.strokeStyle="#8fd3ff";
+  for(const [a,b] of BONES){ if((lm[a].visibility??1)<0.4||(lm[b].visibility??1)<0.4)continue;
+    ctx.beginPath();ctx.moveTo(lm[a].x*cv.width,lm[a].y*cv.height);ctx.lineTo(lm[b].x*cv.width,lm[b].y*cv.height);ctx.stroke();}
+  ctx.fillStyle="#ff5c8a";
+  for(const i of [11,12,23,24,25,26,27,28]){ctx.beginPath();ctx.arc(lm[i].x*cv.width,lm[i].y*cv.height,ctx.lineWidth*1.6,0,7);ctx.fill();}
+}
+
+// ---------- Loop ----------
+let lastTs=-1;
+function loop(){
+  if(video.readyState>=2){
+    if(cv.width!==video.videoWidth){cv.width=video.videoWidth;cv.height=video.videoHeight;}
+    const ts=performance.now(); if(ts>lastTs){lastTs=ts;
+      const r=landmarker.detectForVideo(video,ts);
+      if(REC&&REC.on&&REC.block>=0) REC.frames.push(r.landmarks&&r.landmarks[0]?[Math.round(ts),REC.block,...KEEP.flatMap(i=>{const p=r.landmarks[0][i];return [+p.x.toFixed(4),+p.y.toFixed(4),+(p.visibility??1).toFixed(2)];})]:[Math.round(ts),REC.block]);
+      if(REC&&REC.on){ if(r.landmarks&&r.landmarks[0]) draw(r.landmarks[0]); else ctx.clearRect(0,0,cv.width,cv.height); $("status").textContent=REC.label; }
+      else if(r.landmarks&&r.landmarks[0]){const lm=r.landmarks[0]; draw(lm); const m=measure(lm); onFrame(m,now());
+        $("status").textContent=!seen?"Can't see your legs clearly: step back, feet in frame":phase==="wait"?"Hold still…":(phase==="top"?"Ready ("+V+" view)":"Rep "+(set.reps+1));
+        if($("numbox").style.display==="block"&&base) $("numbox").textContent=
+          `drop ${((m.hipY-base.hipY)/base.leg).toFixed(2)}\nlean ${m.lean.toFixed(0)}°\nknees ${(m.kneeW/base.kneeW).toFixed(2)}\nheel ${((m.heel-base.heel)/base.leg).toFixed(3)}\ntoes ${base?((base.ankY-ankOf(m))/base.leg).toFixed(3):"-"}\nview ${V||"?"}\nconf ${(V==="front"?m.vLegs:m.vNear).toFixed(2)}\nphase ${phase}`;
+      } else { ctx.clearRect(0,0,cv.width,cv.height); onFrame({vLegs:0,vNear:0},now()); $("status").textContent="Can't see you"; }
+    }
+  }
+  requestAnimationFrame(loop);
+}
+
+
+// ---------- Test-session recorder ----------
+// Records only the body points (no images). Each block is labelled, so every rep in the file has a known label.
+const KEEP=[0,11,12,13,14,15,16,23,24,25,26,27,28,29,30,31,32];
+let REC=null, MODEL="";
+const PROTOCOL=[
+ {view:"front",label:"good",      say:"Face the camera. Five good squats, normal pace, pause standing between reps."},
+ {view:"front",label:"knee_cave", say:"Still facing the camera. Five squats, let your knees cave in on the way up."},
+ {view:"front",label:"toes",      say:"Still facing the camera. Five squats, coming up onto your toes."},
+ {view:"front",label:"fast_drop", say:"Still facing the camera. Five squats, drop fast into the bottom."},
+ {view:"front",label:"hinge",     say:"Still facing the camera. Five hip hinges, not squats."},
+ {view:"side", label:"good",      say:"Turn side-on to the camera. Five good squats, normal pace."},
+ {view:"side", label:"toes",      say:"Still side-on. Five squats, coming up onto your toes."},
+ {view:"side", label:"chest_drop",say:"Still side-on. Five squats, letting your chest drop forward."},
+ {view:"side", label:"hips_first",say:"Still side-on. Five squats, shooting your hips up first out of the bottom."},
+ {view:"side", label:"shallow",   say:"Still side-on. Five half squats, stopping high."},
+ {view:"side", label:"hinge",     say:"Still side-on. Five hip hinges, not squats."},
+ {view:"side", label:"walk",      say:"Last one. Walk out of the frame, come back, and stand still."}
+];
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function sayWait(text){ return new Promise(res=>{ const u=new SpeechSynthesisUtterance(text); u.lang="en-US"; if(voice)u.voice=voice; u.onend=res; u.onerror=res; speechSynthesis.speak(u); $("cue").textContent=text; setTimeout(res,12000); }); }
+async function runProtocol(){
+  S.lang="en"; pickVoice();
+  REC.label="Recording: get in position";
+  await sayWait("Test session. Twelve short blocks, about twelve minutes. I'll tell you what to do each time. Stand 3 metres away, facing the camera.");
+  await sleep(6000);
+  for(let i=0;i<PROTOCOL.length;i++){
+    const b=PROTOCOL[i], prev=PROTOCOL[i-1];
+    REC.label=`Block ${i+1}/${PROTOCOL.length}: ${b.view} · ${b.label}`;
+    await sayWait(`Block ${i+1}. ${b.say}`);
+    await sleep(prev&&prev.view!==b.view?8000:3000);
+    await sayWait("Go."); REC.block=i;
+    await sleep(b.label==="walk"?20000:26000);
+    REC.block=-1; await sayWait("Stop. Rest.");
+    await sleep(5000);
+  }
+  REC.on=false; REC.label="Done";
+  await sayWait("Recording finished. Pick up the phone and tap Save recording.");
+  $("bSave").style.display="inline-block"; $("status").textContent="Done: tap Save recording";
+}
+async function saveRec(){
+  const data={format:"forma-rec-1",created:new Date().toString(),model:MODEL,w:cv.width,h:cv.height,cam:S.cam,keep:KEEP,frame:"[ms, block, then x,y,visibility per kept point]",protocol:PROTOCOL.map(({view,label})=>({view,label})),frames:REC.frames};
+  const d=new Date(), p=n=>String(n).padStart(2,"0");
+  const name=`forma-rec-${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.json`;
+  const file=new File([JSON.stringify(data)],name,{type:"application/json"});
+  try{ if(navigator.canShare&&navigator.canShare({files:[file]})){ await navigator.share({files:[file],title:name}); return; } }catch(e){ if(e.name==="AbortError") return; }
+  const a=document.createElement("a"); a.href=URL.createObjectURL(file); a.download=name; document.body.appendChild(a); a.click(); a.remove();
+}
+
+// ---------- Start ----------
+async function init(){
+  for(const k of ["lang","view","cam","mode","level"]) S[k]=$(k).value;
+  pickVoice(); say(S.lang==="ro"?"Pornesc camera":"Starting camera",true); // unlocks iPhone audio
+  $("loadmsg").textContent="Loading the AI model (first time ~10 MB)…";
+  try{
+    $("loadmsg").textContent="Step 1/3: loading AI library…";
+    const mod=await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs");
+    const PoseLandmarker=mod.PoseLandmarker||mod.default?.PoseLandmarker, FilesetResolver=mod.FilesetResolver||mod.default?.FilesetResolver;
+    const fs=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    const model=new URLSearchParams(location.search).get("model")==="lite"?"lite":"full";
+    $("loadmsg").textContent="Step 2/3: loading body-tracking model…";
+    const opts=d=>({baseOptions:{modelAssetPath:`https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${model}/float16/latest/pose_landmarker_${model}.task`,delegate:d},runningMode:"VIDEO",numPoses:1});
+    try{ landmarker=await PoseLandmarker.createFromOptions(fs,opts("GPU")); }
+    catch(e){ landmarker=await PoseLandmarker.createFromOptions(fs,opts("CPU")); }
+    $("loadmsg").textContent="Step 3/3: starting camera…";
+    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:S.cam,width:{ideal:1280},height:{ideal:720}},audio:false});
+    video.srcObject=stream; await video.play();
+    if(S.cam==="user"){video.classList.add("mirror");cv.classList.add("mirror");}
+    try{await navigator.wakeLock?.request("screen");}catch(e){}
+    $("setup").style.display="none"; addLog({ev:"start",settings:{...S},model}); MODEL=model; loop(); return true;
+  }catch(e){ $("loadmsg").textContent="Couldn't start: "+e.message+". Open this page in Safari over https and allow the camera."; return false; }
+}
+$("go").onclick=()=>{init();};
+$("rec").onclick=async()=>{ REC={on:true,block:-1,frames:[],label:"Recording: get ready"}; if(await init()) runProtocol(); else REC=null; };
+$("bSave").onclick=saveRec;
+$("tv").onclick=()=>{S.lang=$("lang").value;pickVoice();say(S.lang==="ro"?"Genunchii în afară. Coboară controlat.":"Knees out. Control it down.",true);};
+$("bEnd").onclick=()=>endSet("button");
+$("bDbg").onclick=()=>{const d=$("numbox");d.style.display=d.style.display==="block"?"none":"block";};
+$("bLog").onclick=()=>{$("logtxt").value=JSON.stringify({thresholds:T,log},null,1);$("logbox").style.display="flex";};
+$("bClose").onclick=()=>$("logbox").style.display="none";
+$("bCopy").onclick=async()=>{try{await navigator.clipboard.writeText($("logtxt").value);$("bCopy").textContent="Copied";}catch(e){$("logtxt").select();}};
+}
+</script>
+</body>
+</html>
